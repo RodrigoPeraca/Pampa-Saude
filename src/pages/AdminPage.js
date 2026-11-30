@@ -1,124 +1,111 @@
 // src/pages/AdminPage.js
-import React, { useState, useRef } from "react";
-import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
-import { storage } from "../firebase/firebase";
+import React, { useState } from "react";
 import "./AdminPage.css";
 
-// Formata bytes para exibição amigável
-const formatFileSize = (bytes) => {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+// URL da API na VPS. Pode ser trocada pela variável REACT_APP_API_URL no Vercel.
+const API_URL = (
+  process.env.REACT_APP_API_URL || "https://pampa-saude-api.duckdns.org"
+).replace(/\/$/, "");
+
+const TOKEN_KEY = "ps_admin_token";
+
+const readStoredToken = () => {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+
+const isHttpsUrl = (value) => {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
 };
 
 const AdminPage = () => {
-  const [loggedIn, setLoggedIn] = useState(false);
+  // O token fica só na aba (sessionStorage) e expira em 8h no servidor
+  const [token, setToken] = useState(readStoredToken);
+
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState("");
+  const [loginLoading, setLoginLoading] = useState(false);
 
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-
-  // Estados de imagem
-  const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState(null);
-  const [imageUrl, setImageUrl] = useState(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadTask, setUploadTask] = useState(null);
+  const [imageUrl, setImageUrl] = useState("");
+  const [imageBroken, setImageBroken] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  const fileInputRef = useRef(null);
-
-  const handleLogin = () => {
-    if (
-      user === process.env.REACT_APP_ADMIN_USER &&
-      password === process.env.REACT_APP_ADMIN_PASSWORD
-    ) {
-      setLoggedIn(true);
-      setLoginError("");
-    } else {
-      setLoginError("Usuário ou senha incorretos.");
+  const saveToken = (value) => {
+    try {
+      sessionStorage.setItem(TOKEN_KEY, value);
+    } catch {
+      // sem sessionStorage: o token vale só até recarregar a página
     }
+    setToken(value);
   };
 
-  const handleImageChange = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+  const logout = (message = "") => {
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      // ignora
+    }
+    setToken(null);
+    setPassword("");
+    setResult(null);
+    setError("");
+    setLoginError(message);
+  };
 
-    if (file.size > 5 * 1024 * 1024) {
-      setError("A imagem deve ter no máximo 5 MB.");
+  const handleLogin = async () => {
+    if (!user || !password) {
+      setLoginError("Informe usuário e senha.");
       return;
     }
 
-    setError("");
-    setImageUrl(null);
-    setUploadProgress(0);
-    setImageFile(file);
+    setLoginLoading(true);
+    setLoginError("");
 
-    const reader = new FileReader();
-    reader.onloadend = () => setImagePreview(reader.result);
-    reader.readAsDataURL(file);
+    try {
+      const response = await fetch(`${API_URL}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: user, password }),
+      });
+      const data = await response.json().catch(() => ({}));
 
-    uploadImage(file);
+      if (!response.ok || !data.token) {
+        setLoginError(data.error || "Não foi possível entrar.");
+        return;
+      }
+
+      saveToken(data.token);
+      setPassword("");
+    } catch {
+      setLoginError("Sem conexão com o servidor. Tente novamente.");
+    } finally {
+      setLoginLoading(false);
+    }
   };
 
-  const uploadImage = (file) => {
-    const extension = file.name.split(".").pop();
-    const uniqueName = `notification-images/${Date.now()}-${Math.random()
-      .toString(36)
-      .substring(2, 8)}.${extension}`;
-
-    const storageRef = ref(storage, uniqueName);
-    const task = uploadBytesResumable(storageRef, file);
-
-    setIsUploading(true);
-    setUploadTask(task);
-
-    task.on(
-      "state_changed",
-      (snapshot) => {
-        const progress = Math.round(
-          (snapshot.bytesTransferred / snapshot.totalBytes) * 100
-        );
-        setUploadProgress(progress);
-      },
-      (err) => {
-        if (err.code === "storage/canceled") {
-          setError("Upload cancelado.");
-        } else {
-          setError("Erro no upload. Tente novamente.");
-        }
-        setIsUploading(false);
-        setUploadTask(null);
-      },
-      async () => {
-        const url = await getDownloadURL(task.snapshot.ref);
-        setImageUrl(url);
-        setIsUploading(false);
-        setUploadTask(null);
-        setUploadProgress(100);
-      }
-    );
+  const handleImageUrlChange = (e) => {
+    setImageUrl(e.target.value);
+    setImageBroken(false);
+    setError("");
   };
 
   const handleRemoveImage = () => {
-    if (uploadTask) {
-      uploadTask.cancel();
-    }
-    setImageFile(null);
-    setImagePreview(null);
-    setImageUrl(null);
-    setUploadProgress(0);
-    setIsUploading(false);
-    setUploadTask(null);
-    setError("");
-    if (fileInputRef.current) fileInputRef.current.value = "";
+    setImageUrl("");
+    setImageBroken(false);
   };
 
   const handleSend = async () => {
@@ -127,8 +114,9 @@ const AdminPage = () => {
       return;
     }
 
-    if (isUploading) {
-      setError("Aguarde o upload da imagem terminar.");
+    const image = imageUrl.trim();
+    if (image && !isHttpsUrl(image)) {
+      setError("A URL da imagem deve começar com https://");
       return;
     }
 
@@ -137,29 +125,42 @@ const AdminPage = () => {
     setResult(null);
 
     try {
-      const response = await fetch("/api/send-notification", {
+      const response = await fetch(`${API_URL}/send-notification`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
-          title,
-          body,
-          ...(imageUrl && { image: imageUrl }),
+          title: title.trim(),
+          body: body.trim(),
+          ...(image && { image }),
         }),
       });
+      const data = await response.json().catch(() => ({}));
 
-      const data = await response.json();
+      if (response.status === 401) {
+        logout("Sessão expirada. Entre novamente.");
+        return;
+      }
+
+      if (!response.ok) {
+        setError(data.error || "Erro ao enviar notificação. Tente novamente.");
+        return;
+      }
+
       setResult(data);
       setTitle("");
       setBody("");
       handleRemoveImage();
     } catch {
-      setError("Erro ao enviar notificação. Tente novamente.");
+      setError("Sem conexão com o servidor. Tente novamente.");
     } finally {
       setLoading(false);
     }
   };
 
-  if (!loggedIn) {
+  if (!token) {
     return (
       <div className="admin-container">
         <div className="admin-card">
@@ -172,6 +173,7 @@ const AdminPage = () => {
             placeholder="Usuário"
             value={user}
             onChange={(e) => setUser(e.target.value)}
+            autoComplete="username"
           />
 
           <div className="admin-password-wrapper">
@@ -182,6 +184,7 @@ const AdminPage = () => {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+              autoComplete="current-password"
             />
             <button
               className="admin-toggle-password"
@@ -194,15 +197,17 @@ const AdminPage = () => {
 
           {loginError && <p className="admin-error">{loginError}</p>}
 
-          <button className="admin-button" onClick={handleLogin}>
-            Entrar
+          <button
+            className="admin-button"
+            onClick={handleLogin}
+            disabled={loginLoading}
+          >
+            {loginLoading ? "Entrando..." : "Entrar"}
           </button>
         </div>
       </div>
     );
   }
-
-  const isSendDisabled = loading || isUploading || (imageFile && !imageUrl);
 
   return (
     <div className="admin-container">
@@ -233,55 +238,29 @@ const AdminPage = () => {
         />
         <small className="admin-counter">{body.length}/200</small>
 
-        <label className="admin-label">Imagem (opcional)</label>
+        <label className="admin-label">URL da imagem (opcional, https)</label>
+        <input
+          className="admin-input"
+          type="url"
+          placeholder="https://exemplo.com/imagem.jpg"
+          value={imageUrl}
+          onChange={handleImageUrlChange}
+        />
 
-        {!imageFile ? (
-          <>
-            <input
-              ref={fileInputRef}
-              className="admin-input-file-hidden"
-              type="file"
-              accept="image/*"
-              onChange={handleImageChange}
-              id="image-upload"
-            />
-            <label htmlFor="image-upload" className="admin-file-label">
-              📎 Selecionar imagem
-            </label>
-          </>
-        ) : (
+        {imageUrl.trim() && isHttpsUrl(imageUrl.trim()) && (
           <div className="admin-image-block">
-            {imagePreview && (
+            {!imageBroken ? (
               <img
-                src={imagePreview}
+                src={imageUrl.trim()}
                 alt="Preview"
                 className="admin-image-preview"
+                onError={() => setImageBroken(true)}
               />
+            ) : (
+              <p className="admin-error">
+                Não foi possível carregar a imagem dessa URL.
+              </p>
             )}
-
-            <div className="admin-image-info">
-              <span className="admin-image-name">{imageFile.name}</span>
-              <span className="admin-image-size">
-                {formatFileSize(imageFile.size)}
-              </span>
-            </div>
-
-            {isUploading && (
-              <div className="admin-progress-wrapper">
-                <div
-                  className="admin-progress-bar"
-                  style={{ width: `${uploadProgress}%` }}
-                />
-                <span className="admin-progress-label">
-                  Upload {uploadProgress}%
-                </span>
-              </div>
-            )}
-
-            {imageUrl && !isUploading && (
-              <p className="admin-upload-success">✅ Upload concluído</p>
-            )}
-
             <button
               className="admin-remove-image"
               onClick={handleRemoveImage}
@@ -305,8 +284,13 @@ const AdminPage = () => {
             </p>
             {result.failed > 0 && (
               <p>
-                ⚠️ Falhas (dispositivos removidos):{" "}
-                <strong>{result.failed}</strong>
+                ⚠️ Falhas: <strong>{result.failed}</strong>
+              </p>
+            )}
+            {result.removed > 0 && (
+              <p>
+                🗑️ Dispositivos removidos (token inválido):{" "}
+                <strong>{result.removed}</strong>
               </p>
             )}
           </div>
@@ -315,18 +299,14 @@ const AdminPage = () => {
         <button
           className="admin-button"
           onClick={handleSend}
-          disabled={isSendDisabled}
+          disabled={loading}
         >
-          {loading
-            ? "Enviando..."
-            : isUploading
-            ? "Aguardando upload..."
-            : "Enviar para Todos"}
+          {loading ? "Enviando..." : "Enviar para Todos"}
         </button>
 
         <button
           className="admin-button-logout"
-          onClick={() => setLoggedIn(false)}
+          onClick={() => logout()}
           type="button"
         >
           Sair
