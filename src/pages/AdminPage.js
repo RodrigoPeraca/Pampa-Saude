@@ -1,5 +1,5 @@
 // src/pages/AdminPage.js
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import "./AdminPage.css";
 
 // URL da API na VPS. Pode ser trocada pela variável REACT_APP_API_URL no Vercel.
@@ -8,20 +8,21 @@ const API_URL = (
 ).replace(/\/$/, "");
 
 const TOKEN_KEY = "ps_admin_token";
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
+
+// Formata bytes para exibição amigável
+const formatFileSize = (bytes) => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 const readStoredToken = () => {
   try {
     return sessionStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
-  }
-};
-
-const isHttpsUrl = (value) => {
-  try {
-    return new URL(value).protocol === "https:";
-  } catch {
-    return false;
   }
 };
 
@@ -37,12 +38,33 @@ const AdminPage = () => {
 
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [imageUrl, setImageUrl] = useState("");
-  const [imageBroken, setImageBroken] = useState(false);
+
+  // Estados de imagem
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [imageUrl, setImageUrl] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [isUploading, setIsUploading] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+
+  const fileInputRef = useRef(null);
+  const xhrRef = useRef(null);
+
+  const resetImage = () => {
+    if (xhrRef.current) {
+      xhrRef.current.abort();
+      xhrRef.current = null;
+    }
+    setImageFile(null);
+    setImagePreview(null);
+    setImageUrl(null);
+    setUploadProgress(0);
+    setIsUploading(false);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
 
   const saveToken = (value) => {
     try {
@@ -59,6 +81,7 @@ const AdminPage = () => {
     } catch {
       // ignora
     }
+    resetImage();
     setToken(null);
     setPassword("");
     setResult(null);
@@ -97,15 +120,91 @@ const AdminPage = () => {
     }
   };
 
-  const handleImageUrlChange = (e) => {
-    setImageUrl(e.target.value);
-    setImageBroken(false);
+  // Upload para a VPS com XMLHttpRequest (o fetch não informa o progresso do envio)
+  const uploadImage = (file) => {
+    const xhr = new XMLHttpRequest();
+    xhrRef.current = xhr;
+
+    const formData = new FormData();
+    formData.append("image", file);
+
+    setIsUploading(true);
+    setUploadProgress(0);
+
+    xhr.open("POST", `${API_URL}/upload-image`);
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) {
+        setUploadProgress(Math.round((e.loaded / e.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      xhrRef.current = null;
+      setIsUploading(false);
+
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // resposta sem JSON
+      }
+
+      if (xhr.status === 401) {
+        logout("Sessão expirada. Entre novamente.");
+        return;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && data.url) {
+        setImageUrl(data.url);
+        setUploadProgress(100);
+      } else {
+        resetImage();
+        setError(data.error || "Erro no upload. Tente novamente.");
+      }
+    };
+
+    xhr.onerror = () => {
+      xhrRef.current = null;
+      resetImage();
+      setError("Sem conexão com o servidor. Tente novamente.");
+    };
+
+    xhr.send(formData);
+  };
+
+  const handleImageChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      setError("Use uma imagem JPG, PNG ou WebP.");
+      e.target.value = "";
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError("A imagem deve ter no máximo 5 MB.");
+      e.target.value = "";
+      return;
+    }
+
     setError("");
+    setImageUrl(null);
+    setUploadProgress(0);
+    setImageFile(file);
+
+    const reader = new FileReader();
+    reader.onloadend = () => setImagePreview(reader.result);
+    reader.readAsDataURL(file);
+
+    uploadImage(file);
   };
 
   const handleRemoveImage = () => {
-    setImageUrl("");
-    setImageBroken(false);
+    resetImage();
+    setError("");
   };
 
   const handleSend = async () => {
@@ -114,9 +213,8 @@ const AdminPage = () => {
       return;
     }
 
-    const image = imageUrl.trim();
-    if (image && !isHttpsUrl(image)) {
-      setError("A URL da imagem deve começar com https://");
+    if (isUploading) {
+      setError("Aguarde o upload da imagem terminar.");
       return;
     }
 
@@ -134,7 +232,7 @@ const AdminPage = () => {
         body: JSON.stringify({
           title: title.trim(),
           body: body.trim(),
-          ...(image && { image }),
+          ...(imageUrl && { image: imageUrl }),
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -152,7 +250,7 @@ const AdminPage = () => {
       setResult(data);
       setTitle("");
       setBody("");
-      handleRemoveImage();
+      resetImage();
     } catch {
       setError("Sem conexão com o servidor. Tente novamente.");
     } finally {
@@ -209,6 +307,8 @@ const AdminPage = () => {
     );
   }
 
+  const isSendDisabled = loading || isUploading || (imageFile && !imageUrl);
+
   return (
     <div className="admin-container">
       <div className="admin-card">
@@ -238,29 +338,57 @@ const AdminPage = () => {
         />
         <small className="admin-counter">{body.length}/200</small>
 
-        <label className="admin-label">URL da imagem (opcional, https)</label>
-        <input
-          className="admin-input"
-          type="url"
-          placeholder="https://exemplo.com/imagem.jpg"
-          value={imageUrl}
-          onChange={handleImageUrlChange}
-        />
+        <label className="admin-label">Imagem (opcional)</label>
 
-        {imageUrl.trim() && isHttpsUrl(imageUrl.trim()) && (
+        {!imageFile ? (
+          <>
+            <input
+              ref={fileInputRef}
+              className="admin-input-file-hidden"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handleImageChange}
+              id="image-upload"
+            />
+            <label htmlFor="image-upload" className="admin-file-label">
+              📎 Selecionar imagem
+            </label>
+          </>
+        ) : (
           <div className="admin-image-block">
-            {!imageBroken ? (
+            {imagePreview && (
               <img
-                src={imageUrl.trim()}
+                src={imagePreview}
                 alt="Preview"
                 className="admin-image-preview"
-                onError={() => setImageBroken(true)}
               />
-            ) : (
-              <p className="admin-error">
-                Não foi possível carregar a imagem dessa URL.
-              </p>
             )}
+
+            <div className="admin-image-info">
+              <span className="admin-image-name">{imageFile.name}</span>
+              <span className="admin-image-size">
+                {formatFileSize(imageFile.size)}
+              </span>
+            </div>
+
+            {isUploading && (
+              <div className="admin-progress-wrapper">
+                <div
+                  className="admin-progress-bar"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+                <span className="admin-progress-label">
+                  {uploadProgress < 100
+                    ? `Upload ${uploadProgress}%`
+                    : "Processando imagem..."}
+                </span>
+              </div>
+            )}
+
+            {imageUrl && !isUploading && (
+              <p className="admin-upload-success">✅ Upload concluído</p>
+            )}
+
             <button
               className="admin-remove-image"
               onClick={handleRemoveImage}
@@ -299,9 +427,13 @@ const AdminPage = () => {
         <button
           className="admin-button"
           onClick={handleSend}
-          disabled={loading}
+          disabled={isSendDisabled}
         >
-          {loading ? "Enviando..." : "Enviar para Todos"}
+          {loading
+            ? "Enviando..."
+            : isUploading
+            ? "Aguardando upload..."
+            : "Enviar para Todos"}
         </button>
 
         <button
